@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kiểm Kê Kho</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--ink:#17202e;--mute:#667085;--line:#e3e8ef;--pri:#1d5fd6;--bad:#c62828;--warn:#a85b00;--ok:#1b7a3d}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:480px;margin:0 auto;padding:12px 12px 90px}
+button,input,select{font:inherit;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--ink);padding:10px}
+button{cursor:pointer}button:disabled{opacity:.55}.pri{background:var(--pri);border-color:var(--pri);color:#fff;font-weight:600}
+.full{width:100%;margin-top:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px}
+.row{display:flex;gap:8px;align-items:center}.row>.grow{flex:1;min-width:0}
+.mute{color:var(--mute);font-size:13px}
+.item{border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.tag{font-weight:700;white-space:nowrap}
+.note{background:#fff4e0;border-color:#f3d39b}
+#cam{border-radius:12px;overflow:hidden;background:#101828;position:relative;height:220px}
+#cam video{width:100%;height:100%;object-fit:cover;display:block}
+#cam:after{content:"";position:absolute;left:8%;right:8%;top:50%;height:2px;background:#ff4d4f}
+#msg{min-height:22px;margin-top:8px;font-weight:600}
+#sum{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}
+#sum button{padding:8px 2px;font-size:13px}#sum b{display:block;font-size:20px}#sum .on{border:2px solid var(--pri)}
+nav{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line)}
+nav .row{max-width:480px;margin:0 auto;padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
+</style>
+</head>
+<body>
+<main>
+<h2 style="margin:4px 0">Kiểm kê kho</h2>
+<div id="alert" class="card note" role="alert" hidden></div>
+
+<section id="s-start" hidden>
+ <div class="card">
+  <b>Vào đợt kiểm</b>
+  <select id="who" class="full" aria-label="Tên của bạn"></select>
+  <div class="row" style="margin-top:8px"><input id="newname" class="grow" maxlength="30" placeholder="Thêm tên mới"><button id="addname">Thêm</button></div>
+  <input id="room" class="full" inputmode="numeric" maxlength="6" placeholder="Mã đợt kiểm (6 số)">
+  <button id="join" class="pri full">Vào kiểm</button>
+ </div>
+ <div class="card">
+  <b>Tạo đợt mới</b>
+  <div class="mute">File Excel cần 3 cột: Mã Sản phẩm, tên Sản phẩm, số lượng tồn.</div>
+  <input id="file" class="full" type="file" accept=".xlsx,.xls">
+  <button id="create" class="full">Tạo đợt kiểm</button>
+ </div>
+</section>
+
+<div id="bar" class="card row" hidden><div class="grow"><div id="info"></div><div id="sync" class="mute"></div></div><button id="leave">Thoát</button></div>
+
+<section id="s-scan" hidden>
+ <div class="card">
+  <div id="cam" hidden><video id="video" playsinline muted></video></div>
+  <button id="camBtn" class="pri full">Bật camera</button>
+  <div id="msg" role="status"></div>
+  <form id="f" class="row" style="margin-top:8px"><input id="code" class="grow" inputmode="numeric" placeholder="Hoặc gõ Mã sản phẩm"><button id="addCode" class="pri">Thêm</button></form>
+ </div>
+ <div class="card"><b>Bạn đã bắn</b><div id="mine"></div></div>
+</section>
+
+<section id="s-res" hidden>
+ <div id="sum"></div>
+ <div class="card"><div class="row"><b class="grow">Chi tiết</b><button id="all">Tất cả</button></div><div id="list"></div></div>
+ <button id="xl" class="pri full">Tải file Excel</button>
+ <button id="close" class="full" style="color:var(--bad)">Đóng đợt kiểm</button>
+</section>
+</main>
+
+<nav id="nav" hidden><div class="row"><button id="t-scan" class="grow pri">Bắn mã</button><button id="t-res" class="grow">Kết quả</button></div></nav>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/barcode-detector@2.3.1/dist/iife/pure.js"></script>
+<script>
+// ===== CẤU HÌNH FIREBASE (dự án kiem-ke) =====
+const firebaseConfig = {
+  apiKey: "AIzaSyAA0EiPhRyp3CndbqHgXjB813r05Y0gUvE",
+  authDomain: "kiem-ke-97780.firebaseapp.com",
+  projectId: "kiem-ke-97780",
+  storageBucket: "kiem-ke-97780.firebasestorage.app",
+  messagingSenderId: "875569029603",
+  appId: "1:875569029603:web:07b9208d54867e4a4f00d6"
+};
+// =============================================================
+
+const $=id=>document.getElementById(id);
+let db,sid=null,user="",session=null,items=new Map(),counts=new Map(),unsub=[],filter=null,armed=false,stream=null,starting=0;
+
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function warn(t){$("alert").textContent=t||"";$("alert").hidden=!t;if(t)scrollTo(0,0)}
+function fail(e){warn("Lỗi: "+(e&&e.code==="permission-denied"?"không được phép ghi (đợt kiểm đã đóng hoặc chưa dán luật bảo mật).":(e&&e.message)||e))}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+
+/* ---------- Đọc file Excel ---------- */
+const norm=s=>String(s==null?"":s).normalize("NFC").trim().toLowerCase().replace(/\s+/g," ");
+function parseStock(rows){
+  const head=rows.findIndex(r=>r.some(c=>norm(c.v)==="mã sản phẩm"));
+  if(head<0)throw new Error("Không thấy cột 'Mã Sản phẩm' trong file.");
+  const col=n=>rows[head].findIndex(c=>norm(c.v)===n);
+  const iC=col("mã sản phẩm"),iN=col("tên sản phẩm"),iS=col("số lượng tồn");
+  if(iN<0||iS<0)throw new Error("File thiếu cột 'tên Sản phẩm' hoặc 'số lượng tồn'.");
+  const map=new Map();let numeric=0;
+  rows.slice(head+1).forEach((r,k)=>{
+    const c=r[iC]||{},line=head+k+2;
+    // Ô dạng số: lấy chữ đang hiển thị để giữ số 0 đầu (nếu file có định dạng)
+    let code=c.v==null?"":String(typeof c.v==="number"?(/^\d+$/.test(c.w||"")?c.w:c.v):c.v).trim();
+    if(!code)return;
+    if(typeof c.v==="number")numeric++;
+    const raw=r[iS]&&r[iS].v,n=Number(raw);
+    if(raw==null||String(raw).trim()===""||!Number.isInteger(n))throw new Error("Dòng "+line+": số lượng tồn trống hoặc không phải số nguyên.");
+    const name=String((r[iN]&&r[iN].v)||"").trim();
+    if(map.has(code))map.get(code).s+=n;else map.set(code,{c:code,n:name,s:n});
+  });
+  if(!map.size)throw new Error("File không có dòng sản phẩm nào.");
+  if(map.size>2000)throw new Error("File quá 2.000 mã.");
+  return{items:[...map.values()],numeric};
+}
+async function readFile(file){
+  const wb=XLSX.read(await file.arrayBuffer(),{type:"array",cellNF:true,cellText:true});
+  const ws=wb.Sheets[wb.SheetNames[0]];
+  if(!ws["!ref"])throw new Error("Sheet đầu tiên đang trống.");
+  const g=XLSX.utils.decode_range(ws["!ref"]),rows=[];
+  for(let R=0;R<=g.e.r;R++){const r=[];for(let C=0;C<=g.e.c;C++)r.push(ws[XLSX.utils.encode_cell({r:R,c:C})]||{});rows.push(r)}
+  return parseStock(rows);
+}
+
+/* ---------- Đợt kiểm ---------- */
+const ref=()=>db.collection("sessions").doc(sid);
+const countRef=(code,name)=>ref().collection("counts").doc(encodeURIComponent(code)+"__"+encodeURIComponent(name));
+async function createSession(){
+  const file=$("file").files[0];
+  if(!file)return warn("Chọn file Excel tồn kho trước.");
+  if(!navigator.onLine)return warn("Cần có mạng để tạo đợt kiểm.");
+  $("create").disabled=true;warn("");
+  try{
+    const data=await readFile(file);
+    let code,doc;
+    do{code=String(100000+Math.floor(Math.random()*900000));doc=db.collection("sessions").doc(code)}while((await doc.get()).exists);
+    await doc.set({items:data.items,closed:false,created:Date.now()});
+    $("room").value=code;
+    const total=data.items.reduce((a,x)=>a+x.s,0);
+    warn("Đã tạo đợt "+code+": "+data.items.length+" mã, tổng tồn "+total+". Gửi mã này cho nhân viên."+
+      (data.numeric?" Lưu ý: "+data.numeric+" ô mã đang là dạng số trong Excel, hãy kiểm tra số 0 ở đầu mã có bị mất không.":""));
+  }catch(e){fail(e)}
+  $("create").disabled=false;
+}
+async function join(){
+  user=$("who").value;const code=$("room").value.trim();
+  if(!user)return warn("Thêm và chọn tên của bạn trước.");
+  if(!/^\d{6}$/.test(code))return warn("Mã đợt kiểm gồm 6 số.");
+  $("join").disabled=true;
+  try{
+    const snap=await db.collection("sessions").doc(code).get();
+    if(!snap.exists)warn("Không tìm thấy đợt kiểm "+code+".");
+    else{warn("");enter(code,snap.data())}
+  }catch(e){fail(e)}
+  $("join").disabled=false;
+}
+function enter(code,data){
+  sid=code;store("kk_sid",sid);store("kk_user",user);
+  apply(data);
+  $("s-start").hidden=true;$("bar").hidden=$("nav").hidden=false;$("msg").textContent="";filter=null;
+  unsub.push(ref().onSnapshot(s=>{if(s.exists){apply(s.data());draw()}},fail));
+  unsub.push(ref().collection("counts").onSnapshot({includeMetadataChanges:true},q=>{
+    counts=new Map();
+    q.forEach(d=>{const x=d.data();if(!counts.has(x.code))counts.set(x.code,{});counts.get(x.code)[x.user]={n1:x.n1||0,n2:x.n2}});
+    $("sync").textContent=q.metadata.hasPendingWrites?"⏳ Đang chờ gửi lên (kiểm tra mạng)":q.metadata.fromCache?"Đang dùng dữ liệu trong máy":"✓ Đã đồng bộ";
+    draw();
+  },fail));
+  tab("scan");draw();
+}
+function apply(data){
+  session=data;items=new Map(data.items.map(x=>[x.c,x]));
+  $("info").textContent=user+" · Đợt "+sid+(data.closed?" · ĐÃ ĐÓNG":"");
+  $("camBtn").disabled=$("addCode").disabled=$("code").disabled=data.closed;
+  $("close").disabled=data.closed;$("close").textContent=data.closed?"Đợt kiểm đã đóng":"Đóng đợt kiểm";
+  if(data.closed)stopCam();
+}
+function leave(){
+  stopCam();unsub.forEach(u=>u());unsub=[];sid=null;session=null;counts=new Map();items=new Map();store("kk_sid","");
+  $("s-start").hidden=false;$("bar").hidden=$("nav").hidden=$("s-scan").hidden=$("s-res").hidden=true;warn("");
+}
+
+/* ---------- Đếm ---------- */
+const mineOf=c=>(counts.get(c)||{})[user];
+const total=c=>Object.values(counts.get(c)||{}).reduce((a,x)=>a+x.n1+(x.n2||0),0);
+const nameOf=c=>(items.get(c)&&items.get(c).n)||(items.has(c)?"(file không ghi tên)":"Không có tên (ngoài danh sách)");
+const stockOf=c=>items.has(c)?items.get(c).s:0;
+function write(code,fields){countRef(code,user).set(Object.assign({code,user},fields),{merge:true}).catch(fail)}
+function add(raw){
+  let c=String(raw).trim();
+  if(!c||!session||session.closed)return;
+  if(c.length>60||/[\u0000-\u001f]/.test(c)){$("msg").textContent="Mã không hợp lệ.";return}
+  // Camera có thể trả mã 13 số bắt đầu bằng 0 thành 12 số
+  if(!items.has(c)&&items.has("0"+c))c="0"+c;
+  write(c,{n1:firebase.firestore.FieldValue.increment(1)});
+  $("msg").textContent="✓ +1 "+nameOf(c)+" ("+c+")";
+  navigator.vibrate&&navigator.vibrate(80);beep();
+}
+let audio;
+function beep(){try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();const o=audio.createOscillator();o.frequency.value=1000;o.connect(audio.destination);o.start();o.stop(audio.currentTime+.08)}catch(e){}}
+
+/* ---------- Camera ---------- */
+let lastCode="",lastSeen=0;
+function onScan(text){
+  const now=Date.now();
+  // Cùng một tem còn trong khung hình thì không cộng tiếp
+  const same=text===lastCode&&now-lastSeen<1500;
+  lastCode=text;lastSeen=now;
+  if(!same)add(text);
+}
+async function startCam(){
+  const turn=++starting;$("camBtn").disabled=true;$("camBtn").textContent="Đang mở camera…";warn("");
+  try{
+    const detector=new BarcodeDetectionAPI.BarcodeDetector({formats:["ean_13","code_128","ean_8","upc_e","code_39","itf","qr_code"]});
+    const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080}}});
+    if(turn!==starting){s.getTracks().forEach(t=>t.stop());return}
+    stream=s;const v=$("video");v.srcObject=s;$("cam").hidden=false;await v.play();
+    const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d",{willReadFrequently:true});
+    canvas.width=canvas.height=8;await detector.detect(canvas); // tải bộ đọc mã, lỗi thì báo ngay
+    if(turn!==starting)return;
+    beep();$("camBtn").textContent="Tắt camera";$("camBtn").disabled=false;
+    (async function loop(){
+      if(turn!==starting)return;
+      if(v.videoWidth){
+        // Chỉ đọc đúng phần đang thấy trên màn hình, giữ nguyên độ phân giải
+        const k=Math.max(v.clientWidth/v.videoWidth,v.clientHeight/v.videoHeight);
+        const w=Math.round(v.clientWidth/k),h=Math.round(v.clientHeight/k);
+        canvas.width=w;canvas.height=h;ctx.drawImage(v,(v.videoWidth-w)/2,(v.videoHeight-h)/2,w,h,0,0,w,h);
+        try{const found=await detector.detect(canvas);if(found.length&&turn===starting)onScan(found[0].rawValue)}catch(e){}
+      }
+      setTimeout(loop,120);
+    })();
+  }catch(e){
+    if(turn!==starting)return;
+    stopCam();warn("Không mở được camera hoặc bộ đọc mã. Hãy mở link bằng Safari hoặc Chrome (không mở trong Zalo), cho phép dùng camera và kiểm tra mạng.");
+  }
+}
+function stopCam(){
+  starting++;
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  $("video").srcObject=null;$("cam").hidden=true;
+  $("camBtn").textContent="Bật camera";$("camBtn").disabled=!!(session&&session.closed);
+}
+
+/* ---------- Hiển thị ---------- */
+function stepper(val,set){
+  const w=el("div",null,"row"),m=el("button","−"),i=el("input"),p=el("button","+");
+  i.type="number";i.min=0;i.value=val;i.style.width="80px";i.style.textAlign="center";i.setAttribute("aria-label","Số lượng");
+  const ok=v=>set(Math.min(99999,Math.max(0,Math.floor(v||0))));
+  m.onclick=()=>ok(val-1);p.onclick=()=>ok(val+1);i.onchange=()=>ok(+i.value);
+  m.disabled=i.disabled=p.disabled=session.closed;w.append(m,i,p);return w;
+}
+function status(c){
+  const d=total(c)-stockOf(c);
+  if(!counts.has(c))return["none","Chưa kiểm","var(--mute)"];
+  if(d<0)return["short","Thiếu "+-d,"var(--bad)"];
+  if(d>0)return["over","Thừa "+d,"var(--warn)"];
+  return["ok","Đủ","var(--ok)"];
+}
+function people(c){
+  const a=[];
+  Object.entries(counts.get(c)||{}).forEach(([n,x])=>{a.push(n+": "+x.n1);if(x.n2)a.push(n+" (lần 2): +"+x.n2)});
+  return a.join(" | ");
+}
+const codes=()=>[...new Set([...items.keys(),...counts.keys()])].filter(c=>items.has(c)||total(c)>0);
+function draw(){
+  if(!sid)return;
+  // Không vẽ lại khi đang gõ số, tránh mất số đang nhập
+  if(document.activeElement&&document.activeElement.type==="number")return;
+  const mine=$("mine");mine.replaceChildren();
+  [...counts.keys()].filter(mineOf).forEach(c=>{
+    const d=el("div",null,"item");
+    d.append(el("div",nameOf(c)),el("div",c+" · Tồn: "+stockOf(c)+" · Tổng cả đội: "+total(c),"mute"),stepper(mineOf(c).n1,v=>write(c,{n1:v})));
+    mine.append(d);
+  });
+  if(!mine.children.length)mine.append(el("div","Chưa bắn mã nào.","mute"));
+
+  const all=codes(),sum=$("sum");sum.replaceChildren();
+  [["short","Thiếu"],["over","Thừa"],["ok","Đủ"],["none","Chưa kiểm"]].forEach(([k,t])=>{
+    const b=el("button",null,filter===k?"on":"");
+    b.append(el("b",all.filter(c=>status(c)[0]===k).length),el("span",t+" (mã)"));
+    b.onclick=()=>{filter=k;draw()};sum.append(b);
+  });
+  const list=$("list");list.replaceChildren();
+  all.filter(c=>!filter||status(c)[0]===filter).forEach(c=>{
+    const[k,t,col]=status(c),d=el("div",null,"item"),h=el("div",null,"row"),tag=el("span",t,"tag");
+    tag.style.color=col;h.append(el("div",nameOf(c),"grow"),tag);
+    d.append(h,el("div",c+" · Tồn "+stockOf(c)+" · Kiểm "+total(c),"mute"));
+    if(people(c))d.append(el("div",people(c),"mute"));
+    const x=mineOf(c);
+    if(x&&x.n2!=null){d.append(el("div","Số đếm THÊM được ở lần 2 (cộng vào lần 1):","mute"),stepper(x.n2,v=>write(c,{n2:v})))}
+    else if((k==="short"||k==="over")&&!session.closed){const b=el("button","Kiểm lần 2");b.onclick=()=>write(c,x?{n2:0}:{n1:0,n2:0});d.append(b)}
+    list.append(d);
+  });
+}
+function tab(t){
+  if(t!=="scan")stopCam();
+  for(const x of["scan","res"]){$("s-"+x).hidden=x!==t;$("t-"+x).classList.toggle("pri",x===t)}
+  scrollTo(0,0);
+}
+
+/* ---------- Xuất Excel, đóng đợt ---------- */
+function exportXlsx(){
+  const rows=[["Mã","Tên","Tồn","Kiểm được","Chênh lệch","Kết quả","Ai kiểm"]];
+  codes().forEach(c=>rows.push([c,nameOf(c),stockOf(c),total(c),total(c)-stockOf(c),status(c)[1],people(c)]));
+  const ws=XLSX.utils.aoa_to_sheet(rows);
+  ws["!cols"]=[16,60,8,11,11,12,45].map(wch=>({wch}));
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"KiemKe");
+  XLSX.writeFile(wb,"KiemKe_"+sid+".xlsx");
+}
+function closeSession(){
+  if(!armed){armed=true;$("close").textContent="Bấm lần nữa để xác nhận đóng";setTimeout(()=>{armed=false;if(session&&!session.closed)$("close").textContent="Đóng đợt kiểm"},4000);return}
+  armed=false;ref().update({closed:true}).catch(fail);
+}
+
+/* ---------- Khởi động ---------- */
+function fillNames(list){
+  const cur=$("who").value||store("kk_user")||"";
+  $("who").replaceChildren(...list.map(n=>el("option",n)));
+  if(list.includes(cur))$("who").value=cur;
+}
+async function addName(){
+  const n=$("newname").value.trim().replace(/\s+/g," ");
+  if(!n)return;
+  if(![...$("who").options].some(o=>o.value===n))$("who").append(el("option",n));
+  $("who").value=n;$("newname").value="";
+  db.collection("meta").doc("users").set({names:firebase.firestore.FieldValue.arrayUnion(n)},{merge:true}).catch(fail);
+}
+$("join").onclick=join;$("create").onclick=createSession;$("addname").onclick=addName;$("leave").onclick=leave;
+$("camBtn").onclick=()=>stream?stopCam():startCam();
+$("f").onsubmit=e=>{e.preventDefault();add($("code").value);$("code").value=""};
+$("all").onclick=()=>{filter=null;draw()};
+$("t-scan").onclick=()=>tab("scan");$("t-res").onclick=()=>tab("res");
+$("xl").onclick=exportXlsx;$("close").onclick=closeSession;
+document.addEventListener("focusout",e=>{if(e.target.type==="number")setTimeout(draw,200)});
+
+(async function(){
+  if(firebaseConfig.apiKey==="DAN_VAO_DAY")return warn("App chưa được cấu hình Firebase.");
+  if(!window.firebase||!window.XLSX||!window.BarcodeDetectionAPI)return warn("Không tải được thư viện. Kiểm tra mạng rồi tải lại trang.");
+  try{
+    firebase.initializeApp(firebaseConfig);db=firebase.firestore();
+    await db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
+    await firebase.auth().signInAnonymously();
+    db.collection("meta").doc("users").onSnapshot(s=>fillNames((s.data()||{}).names||[]),fail);
+    $("s-start").hidden=false;
+    const s=store("kk_sid"),u=store("kk_user");
+    if(s&&u){
+      const snap=await db.collection("sessions").doc(s).get();
+      if(snap.exists){user=u;enter(s,snap.data())}
+    }
+  }catch(e){fail(e)}
+})();
+</script>
+</body>
+</html>
