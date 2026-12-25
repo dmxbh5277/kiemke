@@ -24,6 +24,7 @@ button{cursor:pointer}button:disabled{opacity:.55}.pri{background:var(--pri);bor
 #list .again{white-space:nowrap}
 #list .step{align-items:center;margin-top:3px}
 #recent button{display:block;width:100%;margin-top:6px;text-align:left}
+#paste{display:block;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;resize:vertical}
 .note{background:#fff4e0;border-color:#f3d39b}
 #cam{border-radius:12px;overflow:hidden;background:#101828;position:relative;height:220px}
 #cam video{width:100%;height:100%;object-fit:cover;display:block}
@@ -53,6 +54,10 @@ nav .row{max-width:480px;margin:0 auto;padding:8px 12px calc(8px + env(safe-area
   <b>Tạo đợt mới</b>
   <div class="mute">File Excel cần 3 cột: Mã Sản phẩm, tên Sản phẩm, số lượng tồn.</div>
   <input id="file" class="full" type="file" accept=".xlsx,.xls">
+  <button id="nofile" class="full" hidden>Bỏ file đã chọn</button>
+  <div class="mute" style="margin-top:8px">Hoặc dán 3 cột sao chép từ Excel, theo thứ tự Mã, Tên, Số lượng:</div>
+  <textarea id="paste" class="full" rows="5" wrap="off" placeholder="Dán danh sách vào đây"></textarea>
+  <div id="pasteInfo" class="mute" role="status"></div>
   <button id="create" class="full">Tạo đợt kiểm</button>
  </div>
 </section>
@@ -137,6 +142,34 @@ async function readFile(file){
   return parseStock(rows);
 }
 
+/* ---------- Đọc danh sách dán bằng chữ ---------- */
+function parsePaste(text){
+  const map=new Map();let first=true;
+  text.split(/\r\n|\n|\r/).forEach((row,k)=>{
+    if(!row.trim())return;
+    const a=row.split("\t").map(x=>x.trim()),bad=m=>{throw new Error("Dòng "+(k+1)+": "+m)};
+    if(first){first=false;if(norm(a[0])==="mã sản phẩm")return}
+    if(a.length<3||a.slice(3).some(Boolean))bad("phải có đúng 3 cột Mã, Tên, Số lượng (hãy sao chép trực tiếp từ Excel).");
+    const[code,name,qty]=a;
+    if(!code)bad("thiếu mã sản phẩm.");
+    if(code.length>60||/^\d+([.,]\d+)?e\+\d+$/i.test(code))bad("mã không hợp lệ ("+code.slice(0,20)+"). Định dạng cột Mã trong Excel thành Text rồi sao chép lại.");
+    // Không nhận "1.000" hay "1,5" để tránh hiểu sai số lượng
+    if(!/^-?\d+$/.test(qty))bad("số lượng phải là số nguyên, không dấu chấm hay phẩy.");
+    if(map.has(code))map.get(code).s+=Number(qty);else map.set(code,{c:code,n:name,s:Number(qty)});
+  });
+  if(!map.size)throw new Error("Danh sách dán không có dòng sản phẩm nào.");
+  if(map.size>2000)throw new Error("Danh sách quá 2.000 mã.");
+  return{items:[...map.values()],numeric:0};
+}
+const summary=items=>items.length+" mã, tổng tồn "+items.reduce((a,x)=>a+x.s,0);
+function previewPaste(){
+  const t=$("paste").value,o=$("pasteInfo");
+  o.style.color="";o.textContent="";
+  if(!t.trim())return;
+  try{o.textContent="Đọc được "+summary(parsePaste(t).items)}
+  catch(e){o.style.color="var(--bad)";o.textContent=e.message}
+}
+
 /* ---------- Danh sách đợt đã tạo / đã vào (lưu trên máy) ---------- */
 function recentList(){try{return JSON.parse(store("kk_recent"))||[]}catch(e){return[]}}
 function remember(code,data){
@@ -163,18 +196,20 @@ function refreshRecent(){
 const ref=()=>db.collection("sessions").doc(sid);
 const countRef=(code,name)=>ref().collection("counts").doc(encodeURIComponent(code)+"__"+encodeURIComponent(name));
 async function createSession(){
-  const file=$("file").files[0];
-  if(!file)return warn("Chọn file Excel tồn kho trước.");
+  const file=$("file").files[0],text=$("paste").value;
+  if(!file&&!text.trim())return warn("Chọn file Excel hoặc dán danh sách tồn kho trước.");
+  if(file&&text.trim())return warn("Bạn vừa chọn file vừa dán chữ. Hãy bỏ một trong hai.");
   if(!navigator.onLine)return warn("Cần có mạng để tạo đợt kiểm.");
   $("create").disabled=true;warn("");
   try{
-    const data=await readFile(file);
+    const data=file?await readFile(file):parsePaste(text);
     let code,doc;
     do{code=String(100000+Math.floor(Math.random()*900000));doc=db.collection("sessions").doc(code)}while((await doc.get()).exists);
     const created=Date.now();
     await doc.set({items:data.items,closed:false,created});
     remember(code,{created,closed:false});
     $("room").value=code;
+    $("file").value=$("paste").value="";$("nofile").hidden=true;previewPaste();
     const total=data.items.reduce((a,x)=>a+x.s,0);
     warn("Đã tạo đợt "+code+": "+data.items.length+" mã, tổng tồn "+total+". Gửi mã này cho nhân viên."+
       (data.numeric?" Lưu ý: "+data.numeric+" ô mã đang là dạng số trong Excel, hãy kiểm tra số 0 ở đầu mã có bị mất không.":""));
@@ -367,6 +402,9 @@ async function addName(){
   $("who").value=n;$("newname").value="";
   db.collection("meta").doc("users").set({names:firebase.firestore.FieldValue.arrayUnion(n)},{merge:true}).catch(fail);
 }
+$("paste").oninput=previewPaste;
+$("file").onchange=()=>{$("nofile").hidden=!$("file").files.length};
+$("nofile").onclick=()=>{$("file").value="";$("nofile").hidden=true};
 $("join").onclick=join;$("create").onclick=createSession;$("addname").onclick=addName;$("leave").onclick=leave;
 $("camBtn").onclick=()=>stream?stopCam():startCam();
 $("f").onsubmit=e=>{e.preventDefault();add($("code").value);$("code").value=""};
