@@ -17,6 +17,13 @@ button{cursor:pointer}button:disabled{opacity:.55}.pri{background:var(--pri);bor
 .mute{color:var(--mute);font-size:13px}
 .item{border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
 .tag{font-weight:700;white-space:nowrap}
+#list .item{padding:5px 0;font-size:13px;line-height:1.3}
+#list .mute{font-size:11px}
+#list .row{align-items:flex-start}
+#list button,#list input{font-size:12px;padding:3px 10px;border-radius:8px}
+#list .again{white-space:nowrap}
+#list .step{align-items:center;margin-top:3px}
+#recent button{display:block;width:100%;margin-top:6px;text-align:left}
 .note{background:#fff4e0;border-color:#f3d39b}
 #cam{border-radius:12px;overflow:hidden;background:#101828;position:relative;height:220px}
 #cam video{width:100%;height:100%;object-fit:cover;display:block}
@@ -40,6 +47,7 @@ nav .row{max-width:480px;margin:0 auto;padding:8px 12px calc(8px + env(safe-area
   <div class="row" style="margin-top:8px"><input id="newname" class="grow" maxlength="30" placeholder="Thêm tên mới"><button id="addname">Thêm</button></div>
   <input id="room" class="full" inputmode="numeric" maxlength="6" placeholder="Mã đợt kiểm (6 số)">
   <button id="join" class="pri full">Vào kiểm</button>
+  <div id="recentBox" hidden><div class="mute" style="margin-top:12px">Đợt đã tạo hoặc đã vào trên máy này (bấm để vào lại):</div><div id="recent"></div></div>
  </div>
  <div class="card">
   <b>Tạo đợt mới</b>
@@ -129,6 +137,28 @@ async function readFile(file){
   return parseStock(rows);
 }
 
+/* ---------- Danh sách đợt đã tạo / đã vào (lưu trên máy) ---------- */
+function recentList(){try{return JSON.parse(store("kk_recent"))||[]}catch(e){return[]}}
+function remember(code,data){
+  const list=recentList().filter(x=>x.code!==code);
+  list.push({code,created:data.created||0,closed:!!data.closed});
+  list.sort((a,b)=>b.created-a.created);
+  store("kk_recent",JSON.stringify(list.slice(0,10)));drawRecent();
+}
+function drawRecent(){
+  const list=recentList();$("recentBox").hidden=!list.length;
+  $("recent").replaceChildren(...list.map(x=>{
+    const d=new Date(x.created),day=x.created?String(d.getDate()).padStart(2,"0")+"/"+String(d.getMonth()+1).padStart(2,"0"):"?";
+    const b=el("button",x.code+" · "+day+" · "+(x.closed?"Đã đóng":"Đang mở"));
+    b.onclick=()=>{$("room").value=x.code;join()};return b;
+  }));
+}
+// Đợt có thể đã được máy khác đóng, nên đọc lại trạng thái
+function refreshRecent(){
+  drawRecent();
+  recentList().filter(x=>!x.closed).forEach(x=>db.collection("sessions").doc(x.code).get().then(s=>{if(s.exists&&s.data().closed)remember(x.code,s.data())}).catch(()=>{}));
+}
+
 /* ---------- Đợt kiểm ---------- */
 const ref=()=>db.collection("sessions").doc(sid);
 const countRef=(code,name)=>ref().collection("counts").doc(encodeURIComponent(code)+"__"+encodeURIComponent(name));
@@ -141,7 +171,9 @@ async function createSession(){
     const data=await readFile(file);
     let code,doc;
     do{code=String(100000+Math.floor(Math.random()*900000));doc=db.collection("sessions").doc(code)}while((await doc.get()).exists);
-    await doc.set({items:data.items,closed:false,created:Date.now()});
+    const created=Date.now();
+    await doc.set({items:data.items,closed:false,created});
+    remember(code,{created,closed:false});
     $("room").value=code;
     const total=data.items.reduce((a,x)=>a+x.s,0);
     warn("Đã tạo đợt "+code+": "+data.items.length+" mã, tổng tồn "+total+". Gửi mã này cho nhân viên."+
@@ -176,6 +208,7 @@ function enter(code,data){
 }
 function apply(data){
   session=data;items=new Map(data.items.map(x=>[x.c,x]));
+  remember(sid,data);
   $("info").textContent=user+" · Đợt "+sid+(data.closed?" · ĐÃ ĐÓNG":"");
   $("camBtn").disabled=$("addCode").disabled=$("code").disabled=data.closed;
   $("close").disabled=data.closed;$("close").textContent=data.closed?"Đợt kiểm đã đóng":"Đóng đợt kiểm";
@@ -183,7 +216,7 @@ function apply(data){
 }
 function leave(){
   stopCam();unsub.forEach(u=>u());unsub=[];sid=null;session=null;counts=new Map();items=new Map();store("kk_sid","");
-  $("s-start").hidden=false;$("bar").hidden=$("nav").hidden=$("s-scan").hidden=$("s-res").hidden=true;warn("");
+  $("s-start").hidden=false;$("bar").hidden=$("nav").hidden=$("s-scan").hidden=$("s-res").hidden=true;warn("");refreshRecent();
 }
 
 /* ---------- Đếm ---------- */
@@ -288,14 +321,16 @@ function draw(){
     b.onclick=()=>{filter=k;draw()};sum.append(b);
   });
   const list=$("list");list.replaceChildren();
-  all.filter(c=>!filter||status(c)[0]===filter).forEach(c=>{
+  const rank={none:0,short:1,over:2,ok:3}; // Chưa kiểm, Thiếu, Thừa, Đủ
+  all.filter(c=>!filter||status(c)[0]===filter).sort((a,b)=>rank[status(a)[0]]-rank[status(b)[0]]).forEach(c=>{
     const[k,t,col]=status(c),d=el("div",null,"item"),h=el("div",null,"row"),tag=el("span",t,"tag");
     tag.style.color=col;h.append(el("div",nameOf(c),"grow"),tag);
-    d.append(h,el("div",c+" · Tồn "+stockOf(c)+" · Kiểm "+total(c),"mute"));
-    if(people(c))d.append(el("div",people(c),"mute"));
+    const info=el("div",null,"row");
+    info.append(el("div",c+" · Tồn "+stockOf(c)+" · Kiểm "+total(c)+(people(c)?" · "+people(c):""),"mute grow"));
+    d.append(h,info);
     const x=mineOf(c);
-    if(x&&x.n2!=null){d.append(el("div","Số đếm THÊM được ở lần 2 (cộng vào lần 1):","mute"),stepper(x.n2,v=>write(c,{n2:v})))}
-    else if((k==="short"||k==="over")&&!session.closed){const b=el("button","Kiểm lần 2");b.onclick=()=>write(c,x?{n2:0}:{n1:0,n2:0});d.append(b)}
+    if(x&&x.n2!=null){d.append(el("div","Số đếm THÊM được ở lần 2 (cộng vào lần 1):","mute"),Object.assign(stepper(x.n2,v=>write(c,{n2:v})),{className:"row step"}))}
+    else if((k==="short"||k==="over")&&!session.closed){const b=el("button","Lần 2","again");b.onclick=()=>write(c,x?{n2:0}:{n1:0,n2:0});info.append(b)}
     list.append(d);
   });
 }
@@ -348,7 +383,7 @@ document.addEventListener("focusout",e=>{if(e.target.type==="number")setTimeout(
     await db.enablePersistence({synchronizeTabs:true}).catch(()=>{});
     await firebase.auth().signInAnonymously();
     db.collection("meta").doc("users").onSnapshot(s=>fillNames((s.data()||{}).names||[]),fail);
-    $("s-start").hidden=false;
+    $("s-start").hidden=false;refreshRecent();
     const s=store("kk_sid"),u=store("kk_user");
     if(s&&u){
       const snap=await db.collection("sessions").doc(s).get();
