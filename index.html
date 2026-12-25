@@ -23,7 +23,8 @@ button{cursor:pointer}button:disabled{opacity:.55}.pri{background:var(--pri);bor
 #list button,#list input{font-size:12px;padding:3px 10px;border-radius:8px}
 #list .again{white-space:nowrap}
 #list .step{align-items:center;margin-top:3px}
-#recent button{display:block;width:100%;margin-top:6px;text-align:left}
+#recent .row{margin-top:6px}#recent .open{text-align:left}#recent .del{color:var(--bad)}
+#delBox{margin-top:8px;border-color:var(--bad)}
 #paste{display:block;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;resize:vertical}
 .note{background:#fff4e0;border-color:#f3d39b}
 #cam{border-radius:12px;overflow:hidden;background:#101828;position:relative;height:220px}
@@ -49,6 +50,14 @@ nav .row{max-width:480px;margin:0 auto;padding:8px 12px calc(8px + env(safe-area
   <input id="room" class="full" inputmode="numeric" maxlength="6" placeholder="Mã đợt kiểm (6 số)">
   <button id="join" class="pri full">Vào kiểm</button>
   <div id="recentBox" hidden><div class="mute" style="margin-top:12px">Đợt đã tạo hoặc đã vào trên máy này (bấm để vào lại):</div><div id="recent"></div></div>
+  <div id="delBox" class="card" hidden>
+   <b id="delTitle"></b>
+   <div class="mute">Dữ liệu sẽ mất hẳn, không lấy lại được. Nên tải file Excel để lưu trước.</div>
+   <button id="delXl" class="full">Tải Excel đợt này</button>
+   <input id="delCode" class="full" inputmode="numeric" maxlength="6" placeholder="Gõ lại mã đợt để xác nhận">
+   <button id="delOk" class="full" style="color:var(--bad)" disabled>Xóa hẳn</button>
+   <button id="delNo" class="full">Hủy</button>
+  </div>
  </div>
  <div class="card">
   <b>Tạo đợt mới</b>
@@ -183,13 +192,67 @@ function drawRecent(){
   $("recent").replaceChildren(...list.map(x=>{
     const d=new Date(x.created),day=x.created?String(d.getDate()).padStart(2,"0")+"/"+String(d.getMonth()+1).padStart(2,"0"):"?";
     const b=el("button",x.code+" · "+day+" · "+(x.closed?"Đã đóng":"Đang mở"));
-    b.onclick=()=>{$("room").value=x.code;join()};return b;
+    b.className="open grow";b.onclick=()=>{$("room").value=x.code;join()};
+    const row=el("div",null,"row");row.append(b);
+    if(x.closed){const d2=el("button","Xóa","del");d2.onclick=()=>askDelete(x.code);row.append(d2)}
+    return row;
   }));
 }
 // Đợt có thể đã được máy khác đóng, nên đọc lại trạng thái
 function refreshRecent(){
   drawRecent();
-  recentList().filter(x=>!x.closed).forEach(x=>db.collection("sessions").doc(x.code).get().then(s=>{if(s.exists&&s.data().closed)remember(x.code,s.data())}).catch(()=>{}));
+  recentList().forEach(x=>db.collection("sessions").doc(x.code).get().then(s=>{
+    if(gone(s))forget(x.code);else if(s.exists&&s.data().closed&&!x.closed)remember(x.code,s.data());
+  }).catch(()=>{}));
+}
+// Chỉ coi là đã xóa khi máy chủ trả lời, không dựa vào dữ liệu lưu trong máy
+const gone=s=>!s.exists&&!(s.metadata&&s.metadata.fromCache);
+function forget(code){store("kk_recent",JSON.stringify(recentList().filter(x=>x.code!==code)));drawRecent()}
+
+/* ---------- Xóa đợt đã đóng ---------- */
+let delId=null;
+function askDelete(code){
+  delId=code;warn("");$("delTitle").textContent="Xóa đợt "+code+"?";$("delCode").value="";$("delOk").disabled=true;
+  $("delBox").hidden=false;$("delBox").scrollIntoView({block:"nearest"});
+}
+function hideDelete(){delId=null;$("delBox").hidden=true}
+async function serverSession(code){
+  const r=db.collection("sessions").doc(code),snap=await r.get({source:"server"});
+  return{r,snap};
+}
+async function downloadBeforeDelete(){
+  const code=delId;$("delXl").disabled=true;
+  try{
+    const{r,snap}=await serverSession(code);
+    if(!snap.exists){forget(code);hideDelete();warn("Đợt "+code+" đã được xóa trước đó.")}
+    else{
+      const q=await r.collection("counts").get({source:"server"});
+      // Đang ở màn hình đầu nên mượn tạm biến của đợt để dùng chung cách xuất Excel
+      sid=code;items=new Map(snap.data().items.map(x=>[x.c,x]));counts=new Map();
+      q.forEach(d=>{const x=d.data();if(!counts.has(x.code))counts.set(x.code,{});counts.get(x.code)[x.user]={n1:x.n1||0,n2:x.n2}});
+      try{exportXlsx()}finally{sid=null;items=new Map();counts=new Map()}
+    }
+  }catch(e){warn("Không tải được. Cần có mạng, rồi thử lại.")}
+  $("delXl").disabled=false;
+}
+async function deleteSession(){
+  const code=delId;if(!code||$("delCode").value.trim()!==code)return;
+  $("delOk").disabled=true;$("delOk").textContent="Đang xóa…";warn("");
+  try{
+    const{r,snap}=await serverSession(code);
+    if(snap.exists){
+      if(!snap.data().closed)throw new Error("open");
+      const q=await r.collection("counts").get({source:"server"}),refs=[];
+      q.forEach(d=>refs.push(d.ref));
+      for(let i=0;i<refs.length;i+=400){const b=db.batch();refs.slice(i,i+400).forEach(x=>b.delete(x));await b.commit()}
+      await r.delete();
+    }
+    forget(code);hideDelete();warn("Đã xóa đợt "+code+".");
+  }catch(e){
+    warn(e.code==="permission-denied"?"Firebase chưa cho phép xóa. Hãy dán luật mới vào tab Rules rồi bấm Publish.":"Chưa xóa được. Cần có mạng, rồi thử lại.");
+    $("delOk").disabled=false;
+  }
+  $("delOk").textContent="Xóa hẳn";
 }
 
 /* ---------- Đợt kiểm ---------- */
@@ -223,16 +286,19 @@ async function join(){
   $("join").disabled=true;
   try{
     const snap=await db.collection("sessions").doc(code).get();
-    if(!snap.exists)warn("Không tìm thấy đợt kiểm "+code+".");
+    if(!snap.exists){if(gone(snap))forget(code);warn("Không tìm thấy đợt kiểm "+code+".")}
     else{warn("");enter(code,snap.data())}
   }catch(e){fail(e)}
   $("join").disabled=false;
 }
 function enter(code,data){
   sid=code;store("kk_sid",sid);store("kk_user",user);
-  apply(data);
+  hideDelete();apply(data);
   $("s-start").hidden=true;$("bar").hidden=$("nav").hidden=false;$("msg").textContent="";filter=null;
-  unsub.push(ref().onSnapshot(s=>{if(s.exists){apply(s.data());draw()}},fail));
+  unsub.push(ref().onSnapshot(s=>{
+    if(s.exists){apply(s.data());draw()}
+    else if(gone(s)){const c=sid;leave();forget(c);warn("Đợt "+c+" đã bị xóa.")}
+  },fail));
   unsub.push(ref().collection("counts").onSnapshot({includeMetadataChanges:true},q=>{
     counts=new Map();
     q.forEach(d=>{const x=d.data();if(!counts.has(x.code))counts.set(x.code,{});counts.get(x.code)[x.user]={n1:x.n1||0,n2:x.n2}});
@@ -250,7 +316,7 @@ function apply(data){
   if(data.closed)stopCam();
 }
 function leave(){
-  stopCam();unsub.forEach(u=>u());unsub=[];sid=null;session=null;counts=new Map();items=new Map();store("kk_sid","");
+  hideDelete();stopCam();unsub.forEach(u=>u());unsub=[];sid=null;session=null;counts=new Map();items=new Map();store("kk_sid","");
   $("s-start").hidden=false;$("bar").hidden=$("nav").hidden=$("s-scan").hidden=$("s-res").hidden=true;warn("");refreshRecent();
 }
 
@@ -405,6 +471,8 @@ async function addName(){
 $("paste").oninput=previewPaste;
 $("file").onchange=()=>{$("nofile").hidden=!$("file").files.length};
 $("nofile").onclick=()=>{$("file").value="";$("nofile").hidden=true};
+$("delCode").oninput=()=>{$("delOk").disabled=$("delCode").value.trim()!==delId};
+$("delXl").onclick=downloadBeforeDelete;$("delOk").onclick=deleteSession;$("delNo").onclick=hideDelete;
 $("join").onclick=join;$("create").onclick=createSession;$("addname").onclick=addName;$("leave").onclick=leave;
 $("camBtn").onclick=()=>stream?stopCam():startCam();
 $("f").onsubmit=e=>{e.preventDefault();add($("code").value);$("code").value=""};
