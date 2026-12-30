@@ -352,9 +352,10 @@ async function startCam(){
   const turn=++starting;$("camBtn").disabled=true;$("camBtn").textContent="Đang mở camera…";warn("");
   try{
     const detector=new BarcodeDetectionAPI.BarcodeDetector({formats:["ean_13","code_128","ean_8","upc_e","code_39","itf","qr_code"]});
-    const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080}}});
+    const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}}});
     if(turn!==starting){s.getTracks().forEach(t=>t.stop());return}
-    stream=s;const v=$("video");v.srcObject=s;$("cam").hidden=false;await v.play();
+    stream=s;s.getVideoTracks()[0].applyConstraints({advanced:[{focusMode:"continuous"}]}).catch(()=>{}); // tự lấy nét liên tục nếu máy hỗ trợ
+    const v=$("video");v.srcObject=s;$("cam").hidden=false;await v.play();
     const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d",{willReadFrequently:true});
     canvas.width=canvas.height=8;await detector.detect(canvas); // tải bộ đọc mã, lỗi thì báo ngay
     if(turn!==starting)return;
@@ -368,7 +369,7 @@ async function startCam(){
         canvas.width=w;canvas.height=h;ctx.drawImage(v,(v.videoWidth-w)/2,(v.videoHeight-h)/2,w,h,0,0,w,h);
         try{const found=await detector.detect(canvas);if(found.length&&turn===starting)onScan(found[0].rawValue)}catch(e){}
       }
-      setTimeout(loop,120);
+      setTimeout(loop,40);
     })();
   }catch(e){
     if(turn!==starting)return;
@@ -403,7 +404,10 @@ function people(c){
   return a.join(" | ");
 }
 const codes=()=>[...new Set([...items.keys(),...counts.keys()])].filter(c=>items.has(c)||total(c)>0);
-function draw(){
+// Gộp nhiều lần cập nhật liên tiếp thành một lần vẽ
+let drawTimer=0;
+function draw(){if(!drawTimer)drawTimer=setTimeout(()=>{drawTimer=0;render()},60)}
+function render(){
   if(!sid)return;
   // Không vẽ lại khi đang gõ số, tránh mất số đang nhập
   if(document.activeElement&&document.activeElement.type==="number")return;
@@ -415,6 +419,7 @@ function draw(){
   });
   if(!mine.children.length)mine.append(el("div","Chưa bắn mã nào.","mute"));
 
+  if($("s-res").hidden)return; // đang ở màn Bắn mã thì không vẽ màn Kết quả
   const all=codes(),sum=$("sum");sum.replaceChildren();
   [["short","Thiếu"],["over","Thừa"],["ok","Đủ"],["none","Chưa kiểm"]].forEach(([k,t])=>{
     const b=el("button",null,filter===k?"on":"");
@@ -438,7 +443,7 @@ function draw(){
 function tab(t){
   if(t!=="scan")stopCam();
   for(const x of["scan","res"]){$("s-"+x).hidden=x!==t;$("t-"+x).classList.toggle("pri",x===t)}
-  scrollTo(0,0);
+  scrollTo(0,0);draw();
 }
 
 /* ---------- Xuất Excel, đóng đợt ---------- */
